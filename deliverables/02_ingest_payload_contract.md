@@ -23,6 +23,10 @@ Delivered to `POST /webhooks/runpod_ocr_results`. Endpoint and authentication ar
 
 **Rows Cartograph already holds are addressed by their own ids.** The request's `existing_records_manifest` lists the case's existing members, income records and asset records with their ids. A payload row that corresponds to one carries that id back (`existing_member_id` and `person_id` on a member, `existing_record_id` on an income or asset record) and the importer updates the row in place, filling blanks only; a row without an id is created. A missed link costs a duplicate for staff to merge, a wrong one writes one person's figures onto another's record, so a link needs identity evidence: the date of birth with a recognisable name, a close name alone when a date is missing, or a near-identical uncontested name when the dates disagree (reported). Record links need the member link plus the same type (Cartograph's aliases applied) and, among several rows of one type, the closest source name.
 
+**Names are sent as printed; the directory entry is a suggestion beside them.** When the request carries Cartograph's employer and bank `directory` (the entries that concern the case: `entry_id`, `type`, `name`, `aliases`, `franchise`, `usual_pay_frequency`, `layouts`), every income and asset row carries a `directory_suggestion` `{entry_id, name, confidence}`, or null when nothing in it fits. `confidence` is `exact` (the printed name is the entry's name or an alias, up to case, punctuation and spacing), `high` (the same once words like "Bank", "National" or "Inc" are set aside, or a franchise's brand with a location after it) or `low` (one name within the other, or its initials). Two entries that fit equally are no suggestion. The printed `source_name` / `institution_name` is never altered to fit an entry, and the directory is used for the one scan and not kept. Without a `directory` on the request the key is absent.
+
+**Income that has stopped is a finding, not an income record.** Cartograph totals the income records it receives, so a job that ended before the effective date (a termination date on a Work Number record, an employer's reply with a last day worked), and a wage history the household declares nowhere with no current pay document, are reported as findings and not sent as records. A pay stub dated after the termination date contradicts it, and the record is then sent with `employment_status` as read.
+
 **Data records are full-replace; findings are not.** Extraction-owned child records are cleared and rewritten on re-import. Findings are matched on their stable `finding_key` and updated in place, so a re-audit does not duplicate them and reviewer resolutions survive. See Section 11.
 
 ---
@@ -167,6 +171,7 @@ One object per **(member, source)** pair. The engine's flat per-paystub output i
   "existing_record_id":    4329,                  // manifest income record id, or null
   "income_type":           "non_federal_wages",   // validated, Section 10.1
   "source_name":           "Northgate Logistics LLC",
+  "directory_suggestion":  { "entry_id": 512, "name": "Northgate Logistics", "confidence": "high" },  // only when the request carried a directory; null when nothing fits
   "verification_status":   "received",
   "frequency_of_pay":      "biweekly",
   "date_received":         "2026-06-18",
@@ -231,6 +236,8 @@ income and produces no record.
   "existing_record_id":        3519,           // manifest asset record id, or null
   "asset_type":                "checking",     // validated, Section 10.2
   "institution_name":          "Cascade Credit Union",
+  "account_last4":             "4471",          // the last four digits as read, digits only, or null; never the full number
+  "directory_suggestion":      { "entry_id": 88, "name": "Cascade Credit Union", "confidence": "exact" },  // only when the request carried a directory
   "current_value":             "3234.11",
   "bank_stmt_avg_balance":     "2988.40",
   "manual_balance":            null,             // the household's own figure, when it wrote one

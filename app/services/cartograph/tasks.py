@@ -105,6 +105,7 @@ def audit_case(
     fallback_packet: str | Path | None = None,
     environment: str | None = None,
     verification_methods: dict | None = None,
+    directory: dict | None = None,
 ) -> None:
     """Run one notified case end to end, for the environment it came from.
 
@@ -126,6 +127,7 @@ def audit_case(
         unit_number=unit_number, effective_date=effective_date, checklist_rows=checklist_rows,
         existing_records_manifest=existing_records_manifest, fallback_packet=fallback_packet,
         environment=environment, verification_methods=verification_methods,
+        directory=directory,
     )
     if store.take_rerun(job):
         # Notified again, with a different request, while it waited in
@@ -198,6 +200,7 @@ def _audit_case(
     fallback_packet: str | Path | None = None,
     environment: str | None = None,
     verification_methods: dict | None = None,
+    directory: dict | None = None,
 ) -> None:
     job = job_key(settings, environment, case_ref)
 
@@ -318,6 +321,7 @@ def _audit_case(
         existing_records_manifest=existing_records_manifest,
         program=program,
         verification_methods=verification_methods,
+        directory=directory,
     )
 
     # An attachment left out of the packet is something the reviewer must

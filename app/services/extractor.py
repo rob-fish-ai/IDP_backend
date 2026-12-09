@@ -394,6 +394,10 @@ For EACH employer record ("RECORD 1 OF 1", "Employer: …") return:
       year's "(YTD)" total in the Annual Income Summary, with ytdStartDate January 1
       of that year and ytdEndDate = the "Current As Of" date; dateReceived = the
       "Inquiry Date". Prior years' annual totals are history, not the rate.
+      An Employment Status of "Inactive" (Terminated, Transferred) or a record
+      headed "Historical only" is a job that ended: employmentStatus "Terminated"
+      and terminationDate = the "Termination Date" printed. The rate and hours are
+      still returned as printed.
   (b) payStub entries for the 6 most recent rows of the pay period history, each
       with payDate = the Pay Date, grossPay = Gross Earnings, payInterval = the pay
       period, periodStart / periodEnd = the Period Start / Period End columns when
@@ -533,6 +537,10 @@ NESTED OBJECTS:
 SPECIAL RULES:
 - A line with several amounts is several records: balances separated by "/", commas
   or columns beside several accounts or account types pair in order, one entry each.
+- A combined statement covering several accounts (a summary table, then a section
+  per account) is one record per account, each with the accountNumber and balance
+  of its own section. When a section cannot be tied to an account number, leave
+  accountNumber null rather than guess one.
 - Life insurance: ALWAYS use cash/surrender value, NEVER use face value. If only face value is shown, set currentBalance to null and add note "Only face value available — cash value not provided"
 - Life insurance OWNERSHIP: assetOwner is the policy OWNER (the person who holds and pays the policy) — never the insured, a beneficiary, or the person a policy is "on". A household member who owns policies on relatives owns every one of them; the relatives' names go in notes, not in assetOwner. sourceName is the INSURER; a property, management company or requester named on a verification form is never the source.
 - ONE POLICY, ONE RECORD: a policy statement, the insurer's verification reply and the request form for the same policy (same policy number, or the same cash value to the cent) are one record; do not return the request form as a second record with no balance.

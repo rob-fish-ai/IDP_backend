@@ -114,6 +114,7 @@ One per income source. Paystubs arrive nested underneath rather than as a flat l
 | `existing_record_id` | `4329` | The `id` of the manifest income record this row corresponds to: the same member (by `existing_member_id`), the same `income_type` with Cartograph's own aliases applied (`non_federal_wages` and `wages_and_salaries` are one type), and, when the member holds several rows of that type, the closest `source_name`. Null for a record with no counterpart, which is created as before. A member sent without `existing_member_id` never carries record ids |
 | `income_type` | `wages_and_salaries` | From the supplied picklist. `other` means no match; see section 1 |
 | `source_name` | `Redwood Facilities Group LLC` | Employer or payer as extracted |
+| `directory_suggestion` | `{"entry_id": 512, "name": "Redwood Facilities Group", "confidence": "high"}` | The entry of the request's `directory` this employer probably is, or null when none fits. Present only when the request carried a directory. `confidence`: `exact` (the printed name is the entry's name or an alias, up to case, punctuation and spacing), `high` (the same once words naming a kind of institution are set aside, or a franchise's brand name with a location after it), `low` (one name within the other, or its initials). Two entries that fit equally are no suggestion, with a warning. The printed name is never changed to fit |
 | `frequency_of_pay` | `bi-weekly` | How often the person is paid. As the record states it; when it does not, the rate's own unit (a monthly benefit is paid monthly). Null for an hourly rate with no stated pay period |
 | `rate_unit` | `hourly` | What `rate_of_pay` is per: `hourly`, `daily`, `weekly`, `bi-weekly`, `semi-monthly`, `monthly`, `quarterly`, `annually`, `per_period`. Null when the record has no rate |
 | `annual_income` | `29133.00` | **The engine's annual figure for this source.** Null when no method could produce one (a record with no amount, a declaration with no period) |
@@ -121,7 +122,7 @@ One per income source. Paystubs arrive nested underneath rather than as a flat l
 | `payment_history` | `[{date, amount}]` | For child support, alimony and benefit payment records: every payment line the document prints, as printed. `date` is null when the line prints no date (a numbered worksheet). The engine annualises from these rows; it never sums them on the document's behalf |
 | `date_received` | `2026-08-04` | ISO. When the verification was received |
 | `employment_start_date` | `null` | ISO |
-| `employment_status` | `Active` | `Active`, `Terminated`, `On Leave`, or null. **Needs a column** |
+| `employment_status` | `Active` | `Active`, `Terminated`, `On Leave`, or null. A Work Number "Inactive" (transferred, historical only) is `Terminated`. A job whose termination date falls before the effective date, with no pay stub after it, is not sent as an income record at all: its rate is what the person was paid, and sent it would be annualised into current income. It is reported as a finding for the reviewer to confirm as ended. A pay stub dated after the termination date, or an `Active` status beside it, contradicts the date and the record is sent with the status as read. **Needs a column** |
 | `termination_date` | `null` | ISO. **Needs a column** |
 | `self_declared_amount` | `812.50` | The resident's own figure, from the application, questionnaire or an affidavit, distinct from anything verified. Never a figure read off the certification form |
 | `source_of_declaration` | `Application` | Where the self-declared figure came from |
@@ -148,6 +149,8 @@ A source can arrive with paystubs and no verification entry. That is not an erro
 | `existing_record_id` | `3519` | The manifest asset record this row corresponds to, on the same rule as income: same member, same `asset_type`, and the closest `institution_name` when the member holds several of that type. Null when there is none |
 | `asset_type` | `checking` | From the supplied picklist. `other` means no match |
 | `institution_name` | `Meridian Savings Bank` | Bank or source |
+| `account_last4` | `4471` | The last four digits of the account number as read, digits only; null when fewer than four digits were read. Only the four are ever sent |
+| `directory_suggestion` | `{"entry_id": 88, "name": "Meridian Savings Bank", "confidence": "exact"}` | The request's `directory` entry this institution probably is, on the same rule as income; present only when a directory came with the request |
 | `current_value` | `4830.00` | **Verified** balance. Present only with a statement or a VOA behind it. See section 1. A verification request the bank has not answered gives the account no figure at all, and such an account is not sent as a record (the import warnings name it); the audit reports the unanswered request as a finding |
 | `manual_balance` | `915.00` | **Self-declared** balance: the resident's own figure from a self-certification or questionnaire. Never a figure read off the certification form |
 | `bank_stmt_avg_balance` | `null` | Six-month average where stated, or the mean of the VOA's monthly balances when those were sent instead |

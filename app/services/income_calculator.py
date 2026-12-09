@@ -700,6 +700,36 @@ def _history_only_note(vi_entry, paystubs: list) -> str | None:
     )
 
 
+def ended_employment_note(vi_entry, paystubs: list, reference_date: date | None) -> str | None:
+    """Why a source is a job that ended rather than current income, or None.
+
+    A verification that states a termination date before the certification's
+    effective date documents income that stopped: a Work Number record
+    marked inactive or "historical only", an employer's reply with a last
+    day worked. The rate it still prints is what the person was paid, not
+    what they are paid, and annualising it counts a dead job toward the
+    household's income. The job is reported for the reviewer to confirm as
+    ended, and not counted. A status of "Active" beside the date, or a pay
+    stub dated after it, contradicts the date and the source stays current
+    for the reviewer to sort out.
+    """
+    if vi_entry is None or not reference_date:
+        return None
+    ended = _parse_date(getattr(vi_entry, "terminationDate", None))
+    if not ended or ended >= reference_date:
+        return None
+    status = (getattr(vi_entry, "employmentStatus", None) or "").strip().lower()
+    if "active" in status and "inactive" not in status:
+        return None
+    paid_after = [d for d in (_parse_date(ps.payDate) for ps in paystubs or []) if d and d > ended]
+    if paid_after:
+        return None
+    return (
+        f"employment ended {ended.isoformat()}, before the effective date "
+        f"{reference_date.isoformat()} — prior employment to confirm as ended, not current income"
+    )
+
+
 def _stale_wage_note(
     paystubs: list[PayStubEntry], reference_date: date | None,
 ) -> str | None:
@@ -855,7 +885,8 @@ def calculate_all_methods(
             more = "; next method used" if idx + 1 < len(candidates) else ""
             results.append(_row(method, None, f"[rejected] {details} — {problem}{more}"))
             continue
-        stale = _stale_note(dates, reference_date) or _history_only_note(vi_entry, matching_paystubs)
+        stale = (ended_employment_note(vi_entry, matching_paystubs, reference_date)
+                 or _stale_note(dates, reference_date) or _history_only_note(vi_entry, matching_paystubs))
         if stale:
             details = f"[historical] {stale}; {details}"
         results.append(_row(method, annual, details))

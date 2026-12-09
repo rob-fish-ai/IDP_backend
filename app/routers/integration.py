@@ -78,6 +78,11 @@ class AuditRequest(BaseModel):
     # as {"dob": [...], "ssn": [...]} in cartograph.identity's vocabulary.
     # Absent, the engine uses its defaults by program.
     verification_methods: dict | None = None
+    # Cartograph's employer and bank directory, the part of it that concerns
+    # this case. Hints only: the engine suggests an entry beside each name
+    # it read (cartograph.directory) and never changes what it read. Used
+    # for this scan and not kept.
+    directory: dict | None = None
 
 
 def request_fingerprint(body: dict | None) -> tuple:
@@ -281,6 +286,7 @@ async def receive_case(
         checklist_rows=checklist_rows,
         existing_records_manifest=payload.existing_records_manifest,
         verification_methods=payload.verification_methods,
+        directory=payload.directory,
     )
 
     return {"status": "accepted", "case_ref": payload.case_ref, "environment": environment}

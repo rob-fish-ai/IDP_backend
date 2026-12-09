@@ -51,8 +51,9 @@ from datetime import datetime, timezone
 from app.core.config import Settings
 from app.schemas.extraction import ExtractionResult, HouseholdMember
 from app.services.cartograph.checklist import match_checklist
-from app.services.income_calculator import match_paystubs_to_sources, normalize_rate_unit
+from app.services.income_calculator import ended_employment_note, match_paystubs_to_sources, normalize_rate_unit
 from app.services.members import is_unborn
+from app.services.cartograph.directory import account_last4, suggest_directory_entries
 from app.services.cartograph.manifest import link_payload
 from app.services.doc_taxonomy import is_certification_source
 from app.services.name_reconciler import _name_similarity
@@ -697,7 +698,15 @@ def _surname(name: str | None) -> str:
 
 # The only values this field is defined to hold. Anything else is prose that
 # reached a status column.
-_EMPLOYMENT_STATUSES = ("active", "terminated", "on leave")
+# Cartograph's three words for the field, and what the documents say for
+# each. "Inactive" is a Work Number record's word for a job that ended
+# (inactive, transferred, "historical only"); tested before "active",
+# which it contains.
+_EMPLOYMENT_STATUSES = (
+    ("On Leave", ("on leave", "leave of absence", "furlough")),
+    ("Terminated", ("terminated", "inactive", "separated", "resigned", "laid off", "no longer employed")),
+    ("Active", ("active", "employed", "current")),
+)
 
 
 def _employment_status(
@@ -719,8 +728,10 @@ def _employment_status(
     """
     if not value:
         return None
-    if any(status in value.strip().lower() for status in _EMPLOYMENT_STATUSES):
-        return value
+    lowered = value.strip().lower()
+    for status, words in _EMPLOYMENT_STATUSES:
+        if any(word in lowered for word in words):
+            return status
     warnings.append(
         f"{context}: employment_status held prose rather than a status "
         f"({value[:60]!r}); omitted"
@@ -1248,6 +1259,16 @@ def build_income_records(
                 f"pay document); reported as a finding, not sent as an income record"
             )
             continue
+        ended = ended_employment_note(entry, grouped.get(index, []), reference)
+        if ended:
+            # A job that ended before the certification. Its rate is what
+            # the person was paid; sent as a record it is annualised into
+            # today's income on Cartograph's side.
+            warnings.append(
+                f"{context}: '{entry.sourceName}' {ended}; reported as a finding, "
+                f"not sent as an income record"
+            )
+            continue
 
         paystubs = [
             {
@@ -1527,6 +1548,9 @@ def build_asset_records(
                 aliases=settings.cartograph_type_aliases,
             ),
             "institution_name": asset.sourceName,
+            # The last four digits of the account number as read, and only
+            # those: the full number is never sent.
+            "account_last4": account_last4(asset.accountNumber),
             "current_value": current_value,
             # The resident's own figure, from a self-certification or the
             # certification's asset table. Never a copy of the verified
@@ -1749,6 +1773,7 @@ def build_payload(
     existing_records_manifest: dict | list | None = None,
     program: str | None = None,
     verification_methods: dict | None = None,
+    directory: dict | None = None,
 ) -> AdapterResult:
     """Build the ingest body for one audited case.
 
@@ -1795,6 +1820,9 @@ def build_payload(
     # Cartograph's own ids on the rows that correspond to records it already
     # holds, so its import updates them in place instead of recreating them.
     link_payload(payload, existing_records_manifest, warnings, aliases=settings.cartograph_type_aliases)
+    # Beside each employer and bank name, as read, the directory entry it
+    # probably is. Only when Cartograph sent its directory with the case.
+    suggest_directory_entries(payload, directory, warnings)
     attach_confidence(payload, extraction)
 
     if warnings:
