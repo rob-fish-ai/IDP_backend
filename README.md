@@ -102,7 +102,7 @@ Cartograph to re-notify).
 
 | Method & path | Auth | Purpose |
 |---|---|---|
-| `GET /health` | none | `{"status": "ok", "version": ...}` |
+| `GET /health` | none | `{"status": "ok", "version": ..., "build": {"commit", "committed_at", "started_at"}, "environments": ..., "storage": ...}`. `build.commit` is the commit the running process started from, so a deploy is confirmed from this call: after a pull it changes only once the engine restarts. |
 | `POST /integration/case` | HMAC | Cartograph signals a case is ready. Returns 202. |
 | `POST /integration/import_result` | HMAC | Cartograph reports how its import went. Returns 200. |
 | `POST /integration/findings_feedback` | HMAC | Reviewer verdicts on delivered findings, plus findings added by hand. Returns 200. |
