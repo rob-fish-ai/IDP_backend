@@ -477,6 +477,11 @@ FORMATTING:
 - Names: Title Case
 - payInterval/frequencyOfPay: lowercase
 
+BLANK FORMS:
+- A verification form or pay document that was never filled in — placeholder
+  text such as "[Name]" or "[Amount]", empty lines, no real figures — carries no
+  income data. Return both lists empty. Do not explain; the empty JSON says it.
+
 Return ONLY valid JSON: {"sourceIncome": {"payStub": [...], "verificationIncome": [...]}}"""
 
 ASSET_SYSTEM_PROMPT = """\
@@ -586,6 +591,11 @@ Balance | Average Balance (6 months) | APR. Extract:
   - currentBalance: Current Balance column
   - averageSixMonthBalance: Average Balance column
   - verificationOfAsset: populate the nested object
+
+BLANK FORMS:
+- A verification form or statement template that was never filled in — placeholder
+  text, empty lines, no real figures — carries no asset data. Return an empty list.
+  Do not explain; the empty JSON says it.
 
 Return ONLY valid JSON: {"assetInformation": [...]}"""
 

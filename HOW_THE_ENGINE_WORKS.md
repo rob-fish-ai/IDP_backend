@@ -446,8 +446,12 @@ taxonomy's routes, and skips the `ignore` category:
 | Signature check | The certification's signature page image, on every case | Wet-signed, blank, or draft watermark; the vision verdict replaces the text read in both directions |
 
 Model responses are strict JSON against schemas; a truncated or malformed
-response is a retryable error, never a partial result. The response budget
-is sized so that thinking tokens and asset-heavy packets both fit.
+response is a retryable error, never a partial result. A reply that is not
+JSON is asked for once more with the reply quoted back and the rule that a
+blank or unfilled form is an empty object, not an explanation; prose twice
+fails the call, so a page that could not be read is never passed off as a
+page with nothing on it. The response budget is sized so that thinking
+tokens and asset-heavy packets both fit.
 
 ### 7.3 Second reads and provenance
 

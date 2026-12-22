@@ -284,6 +284,36 @@ def _parse_json(raw: str, label: str) -> dict:
 
 _INVALID_ESCAPE_RE = re.compile(r'\\(?!["\\/bfnrtu])')
 
+# What the second ask says when the first reply was not JSON. The cause
+# seen in production (J-BEAC-12798): a Verification of Income page that
+# was an unfilled template, and the model, having nothing to put in the
+# JSON, explained that in prose; the second ask repeated the same prompt
+# word for word and got the same prose, and the case failed. The reply is
+# quoted back so the model sees what it did, and the blank-form rule is
+# stated: an empty document is still the JSON object, with nothing in it.
+# A model that still answers in prose fails the call, as before, so a
+# page that could not be read is never passed off as a page with nothing
+# on it.
+_NOT_JSON_REMINDER = """\
+
+
+---
+Your previous reply was not the JSON object the instructions ask for. It began:
+
+{excerpt}
+
+Reply with that JSON object and nothing else: no explanation, no prose before
+or after it. If the document is blank, an unfilled form or template with
+placeholder text, or has no data of the kind asked for, that is not an error:
+return the JSON object with every list empty and every field null."""
+_REPLY_EXCERPT_CHARS = 300
+
+
+def _with_json_reminder(user_prompt: str, raw: str) -> str:
+    """The user prompt for the second ask, the first reply quoted back."""
+    excerpt = " ".join((raw or "").split())[:_REPLY_EXCERPT_CHARS] or "(empty)"
+    return user_prompt + _NOT_JSON_REMINDER.format(excerpt=excerpt)
+
 
 def call_llm_json(
     system_prompt: str,
@@ -298,8 +328,9 @@ def call_llm_json(
     """Send a prompt to Claude and parse the response as JSON.
 
     The system prompt should instruct the model to return valid JSON only.
-    A response that is not JSON is asked for once more; a second failure
-    raises LLMInvalidJSON. Truncation is handled by call_llm.
+    A response that is not JSON is asked for once more, with the reply
+    quoted back and the rule that a blank document is an empty object; a
+    second failure raises LLMInvalidJSON. Truncation is handled by call_llm.
     """
     for attempt in (1, 2):
         raw = call_llm(
@@ -310,7 +341,8 @@ def call_llm_json(
             return _parse_json(raw, label)
         except ValueError as exc:
             if attempt == 1:
-                logger.warning("%s: %s — asking once more", label, exc)
+                logger.warning("%s: %s — asking once more with the reply quoted back", label, exc)
+                user_prompt = _with_json_reminder(user_prompt, raw)
                 continue
             raise LLMInvalidJSON(str(exc)) from exc
     raise LLMInvalidJSON(f"{label}: invalid JSON")  # unreachable
@@ -398,7 +430,7 @@ def call_llm_vision_json(
     """Send images + prompt to Claude Vision and parse response as JSON.
 
     Same contract as call_llm_json: one more ask on a truncated or
-    non-JSON answer, then a typed failure.
+    non-JSON answer (the reply quoted back), then a typed failure.
     """
     content = _image_content(image_paths, user_prompt)
     budget = max_tokens or settings.llm_max_tokens
@@ -411,11 +443,13 @@ def call_llm_vision_json(
                 logger.warning("%s: response truncated — asking once more at max_tokens=%d", label, budget)
                 continue
             raise LLMResponseTruncated(f"{label}: response truncated at max_tokens={budget}")
+        raw = _response_text(message)
         try:
-            return _parse_json(_response_text(message), label)
+            return _parse_json(raw, label)
         except ValueError as exc:
             if attempt == 1:
-                logger.warning("%s: %s — asking once more", label, exc)
+                logger.warning("%s: %s — asking once more with the reply quoted back", label, exc)
+                content = _image_content(image_paths, _with_json_reminder(user_prompt, raw))
                 continue
             raise LLMInvalidJSON(str(exc)) from exc
     raise LLMInvalidJSON(f"{label}: invalid JSON")  # unreachable
