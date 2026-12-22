@@ -331,6 +331,64 @@ def _broken_number_tokens(text: str) -> list[str]:
     return [m.group(0) for m in _BROKEN_NUMBER_RE.finditer(plain)]
 
 
+# The headings a financial statement prints over its figures. A page that
+# carries several of them and almost no money figures has lost its amount
+# column: the labels survived the read, the numbers beside them did not.
+# J-ALP2-12937's six Chase statements came back with "Beginning Balance /
+# Deposits and Additions / Ending Balance" and nothing beside them, and a
+# routing id sitting in the AMOUNT column; the page-wide ink check did not
+# fire because every label was there, and no statement month was captured.
+_STATEMENT_HEADING_RE = re.compile(
+    r"\b(?:beginning|ending|opening|closing|previous|new|current|available|statement|average(?: daily)?)"
+    r"\s+balance\b"
+    r"|\bbalance\s+(?:forward|brought forward)\b"
+    r"|\bdeposits\s+(?:and|&)\s+(?:additions|credits)\b"
+    r"|\b(?:electronic|atm(?: &| and)? debit card|other|total)\s+withdrawals\b"
+    r"|\btotal\s+(?:deposits|credits|debits|fees|checks)\b"
+    r"|\bchecks\s+paid\b"
+    r"|\binterest\s+(?:paid|earned)\b",
+    re.I,
+)
+# A money figure as a statement prints one: cents, optional thousands
+# separators, optional sign or dollar sign. Dates, account numbers and
+# routing ids have no cents and are not counted.
+_MONEY_FIGURE_RE = re.compile(r"(?<![\d.])[-(]?\$?\s?\d{1,3}(?:,\d{3})*\.\d{2}(?![\d])|(?<![\d.,])\d{4,}\.\d{2}(?![\d])")
+_AMOUNT_LOSS_MIN_HEADINGS = 3
+# The blank worksheet on the back of a statement ("How to balance your
+# account", "Reconciliation of your account") prints the same headings over
+# boxes the customer fills in. It has no figures to lose; 53 of the 68 pages
+# the check first found in the stored corpus were these.
+_RECONCILIATION_WORKSHEET_RE = re.compile(
+    r"\b(?:balance your (?:account|checkbook)|account register|reconcil(?:e|iation)|"
+    r"outstanding (?:checks|deposits|withdrawals|items)|checks outstanding|deposits not credited|checkbook)\b",
+    re.I,
+)
+
+
+def _amount_columns_lost(text: str) -> tuple[int, int] | None:
+    """(distinct statement headings, money figures) when a page prints the
+    headings of a financial statement but fewer figures than half of them;
+    None when the page does not look like a statement that lost its figures.
+
+    The shape of the text is the trigger, not the document type: the check
+    runs before classification. Three distinct headings keep boilerplate that
+    mentions "your ending balance" from qualifying, a complete statement
+    page prints at least one figure per heading, so the half threshold leaves
+    room for a heading printed twice or a figure split across a line, and the
+    customer's blank reconciliation worksheet is set aside by its wording."""
+    plain = _plain_text(text or "")
+    if _RECONCILIATION_WORKSHEET_RE.search(plain):
+        return None
+    headings = {m.group(0).lower().split()[0] + " " + m.group(0).lower().split()[-1]
+                for m in _STATEMENT_HEADING_RE.finditer(plain)}
+    if len(headings) < _AMOUNT_LOSS_MIN_HEADINGS:
+        return None
+    figures = len(_MONEY_FIGURE_RE.findall(plain))
+    if figures > len(headings) // 2:
+        return None
+    return len(headings), figures
+
+
 def _add_flag(result: dict, code: str) -> None:
     flags = result.setdefault("flag_details", [])
     if isinstance(flags, list) and code not in flag_codes(flags):
@@ -849,6 +907,15 @@ def process_pdf(
             _add_flag(ocr_result, "unread_marks")
             low_quality_pages.append(page_num)
             continue
+        lost = _amount_columns_lost(ocr_result.get("text") or "")
+        if lost:
+            logger.warning(
+                "Page %d: %d statement heading(s) but only %d money figure(s) — the amount "
+                "column was lost in the read; queueing vision fallback", page_num, *lost,
+            )
+            _add_flag(ocr_result, "amount_column_lost")
+            low_quality_pages.append(page_num)
+            continue
         broken = _broken_number_tokens(ocr_result.get("text") or "")
         if broken:
             logger.warning(
@@ -964,47 +1031,20 @@ def process_pdf(
                 # figure the first read produced against the second before it
                 # becomes a record. A page with content lost is different —
                 # its first read is known to be short, and the fuller read
-                # replaces it below.
-                if vision_text and "unread_marks" in page_flags and not ocr_unreliable and vision_plain_len >= 40:
+                # replaces it below. A statement page whose amount column
+                # was lost is in between: its first read is long (every
+                # label survived) and the vision read may well be shorter,
+                # so when it is not the longer one it is appended rather
+                # than discarded, and the extractor reads the figures from it.
+                keep_both = "unread_marks" in page_flags or (
+                    "amount_column_lost" in page_flags and vision_plain_len <= ocr_plain_len
+                )
+                if vision_text and keep_both and not ocr_unreliable and vision_plain_len >= 40:
                     logger.info(
                         "Vision fallback page=%d: appended a %d-char confirming vision read to "
-                        "the %d-char OCR text (answer marks were unread)",
+                        "the %d-char OCR text (%s)",
                         page_num, vision_plain_len, ocr_plain_len,
-                    )
-                    ocr_results[page_num]["text"] = (
-                        (ocr_results[page_num].get("text") or "").rstrip()
-                        + "\n\n[Vision read of this page — confirming read]\n" + vision_text.strip()
-                    )
-                    _add_flag(ocr_results[page_num], "vision_appended")
-                elif vision_text and (
-                    vision_plain_len > ocr_plain_len
-                    or (ocr_unreliable and vision_plain_len >= _MIN_VISION_CHARS)
-                ):
-                    logger.info(
-                        "Vision fallback page=%d: replaced %d chars with %d chars",
-                        page_num, ocr_plain_len, vision_plain_len,
-                    )
-                    ocr_results[page_num]["text"] = vision_text
-                    # Provenance, not a quality verdict: the text in use is
-                    # a transcription of the page. Scoring "not found" as
-                    # "poor OCR" on the best-read pages was backwards.
-                    ocr_results[page_num]["flag"] = "green"
-                    ocr_results[page_num]["flag_message"] = "Text re-extracted via Vision fallback"
-                    ocr_results[page_num]["needs_external_ocr"] = False
-                    _add_flag(ocr_results[page_num], "vision_fallback")
-                page_flags = flag_codes(ocr_results[page_num].get("flag_details"))
-                ocr_unreliable = bool(_UNRELIABLE_OCR_FLAGS & page_flags)
-                # A page whose text was complete but whose answer marks were
-                # not read keeps both reads: the extractor then confirms a
-                # figure the first read produced against the second before it
-                # becomes a record. A page with content lost is different —
-                # its first read is known to be short, and the fuller read
-                # replaces it below.
-                if vision_text and "unread_marks" in page_flags and not ocr_unreliable and vision_plain_len >= 40:
-                    logger.info(
-                        "Vision fallback page=%d: appended a %d-char confirming vision read to "
-                        "the %d-char OCR text (answer marks were unread)",
-                        page_num, vision_plain_len, ocr_plain_len,
+                        "answer marks were unread" if "unread_marks" in page_flags else "amount column was lost",
                     )
                     ocr_results[page_num]["text"] = (
                         (ocr_results[page_num].get("text") or "").rstrip()

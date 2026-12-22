@@ -49,7 +49,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from app.core.config import Settings
-from app.schemas.extraction import ExtractionResult, HouseholdMember
+from app.schemas.extraction import ExtractionResult, Finding, HouseholdMember
+from app.services.findings import ASSIGN_INTERNAL, CATEGORY_ASSET, RESOLVE_PRESENCE, make_finding
 from app.services.cartograph.checklist import match_checklist
 from app.services.income_calculator import ended_employment_note, match_paystubs_to_sources, normalize_rate_unit
 from app.services.members import is_unborn
@@ -1427,6 +1428,37 @@ def build_income_records(
     return records
 
 
+def _statement_unread_finding(asset) -> Finding:
+    """The finding for an account whose statements are present but gave no
+    balance: the reviewer learns the document is there and reads it, and the
+    checklist is not told the account is unverified."""
+    dates = sorted({s.statementDate for s in asset.bankStatment if s.statementDate})
+    count = len(asset.bankStatment)
+    where = f" at {asset.sourceName}" if asset.sourceName else ""
+    kind = asset.accountType or "account"
+    owner = asset.assetOwner or "the household"
+    span = (f" dated {dates[0]}" if len(dates) == 1 else f" dated {dates[0]} to {dates[-1]}") if dates else ""
+    pages = _pages_of(asset)
+    page_note = f" (pages {pages[0]}-{pages[-1]})" if len(pages) > 1 else (f" (page {pages[0]})" if pages else "")
+    return make_finding(
+        "ASSET_STATEMENT_UNREAD",
+        f"{count} bank statement{'s' if count != 1 else ''}{span} for {owner}'s {kind}{where} "
+        f"{'are' if count != 1 else 'is'} in the packet{page_note} but no balance could be read from "
+        f"{'them' if count != 1 else 'it'}; the account is not sent as a verified asset until the "
+        f"figures are confirmed on the pages",
+        label="Bank statement present but no balance read",
+        category=CATEGORY_ASSET,
+        subject_type="asset_record",
+        subject_ref={"member_name": asset.assetOwner, "source_name": asset.sourceName,
+                     "account_type": asset.accountType},
+        result="na",
+        assignment=ASSIGN_INTERNAL,
+        correction_required="Read the balances from the statement pages and enter the account",
+        resolution_type=RESOLVE_PRESENCE,
+        pages=pages,
+    )
+
+
 def _asset_states_nothing(asset) -> bool:
     """True when no document gives the asset a figure of any kind: no
     balance, no average, no declared or certified value, no income, no
@@ -1446,8 +1478,15 @@ def build_asset_records(
     members: list[dict],
     settings: Settings,
     warnings: list[str],
+    findings: list[Finding] | None = None,
 ) -> list[dict]:
-    """Map assets, with statements and the verification of assets nested."""
+    """Map assets, with statements and the verification of assets nested.
+
+    `findings`, when given, collects the findings this mapping itself
+    raises: an account whose statements are in the packet but gave no
+    figure is withheld as a record and reported there, so that the
+    document's presence reaches the reviewer even though its figures did
+    not."""
     records: list[dict] = []
 
     for asset in extraction.assets.assetInformation:
@@ -1470,6 +1509,13 @@ def build_asset_records(
                 f" any document (an unanswered verification request, or a policy with no cash value"
                 f" stated); not sent as an asset record"
             )
+            # Statements in the packet that yielded no balance are a
+            # different case from a request the bank never answered: the
+            # document is there and its figures were not read. Withheld
+            # silently, the account looked unverified on Cartograph's side
+            # while six months of statements sat in the file (J-ALP2-12937).
+            if findings is not None and asset.bankStatment:
+                findings.append(_statement_unread_finding(asset))
             continue
         member_ref = _resolve_member_ref(
             asset.assetOwner, members, warnings, context,
@@ -1635,16 +1681,18 @@ def _subject_label(ref: dict) -> str | None:
     return " — ".join(str(p) for p in parts) or None
 
 
-def build_findings(extraction: ExtractionResult, members: list[dict]) -> list[dict]:
+def build_findings(extraction: ExtractionResult, members: list[dict],
+                   extra: list[Finding] | None = None) -> list[dict]:
     """Every finding of the audit, one object each, in the shape Cartograph's
     Scan Findings thread stores.
 
     Structured findings carry their derived key (code + subject), so a
     re-scan reporting the same finding updates the same row. Findings that
     are still plain strings get a hash key with code NOTE. Field-level
-    review notes are not findings and are left out.
+    review notes are not findings and are left out. `extra` holds findings
+    the payload mapping itself raised (section build_asset_records).
     """
-    structured = list(getattr(extraction, "finding_records", None) or [])
+    structured = list(getattr(extraction, "finding_records", None) or []) + list(extra or [])
     covered = {f.text for f in structured}
     out: list[dict] = []
     for f in structured:
@@ -1788,7 +1836,8 @@ def build_payload(
     # it. Assets before cert_review for the same reason — the asset total is
     # summed from the records actually sent.
     members = build_household_members(extraction, warnings)
-    assets = build_asset_records(extraction, members, settings, warnings)
+    mapping_findings: list[Finding] = []
+    assets = build_asset_records(extraction, members, settings, warnings, mapping_findings)
     income = build_income_records(extraction, members, settings, warnings)
 
     payload = {
@@ -1807,7 +1856,7 @@ def build_payload(
         "household_members": members,
         "income_records": income,
         "asset_records": assets,
-        "findings": build_findings(extraction, members),
+        "findings": build_findings(extraction, members, mapping_findings),
         # One entry per checklist row the packet can answer; rows left out
         # stay untouched on Cartograph's side.
         "checklist_matches": match_checklist(
