@@ -6,6 +6,9 @@ Flow:
      with their OCR quality flags as metadata so the LLM can decide.
   2. Build a short text snippet per live page (~400 chars + key identifiers).
   3. One LLM call: classify every page AND group multi-page documents.
+     A packet beyond CLASSIFY_PART_PAGES pages is classified in parts, each
+     told how the previous part ended, and a document cut by the boundary
+     is joined back.
   4. Deterministic post-group split: force-split cert forms that contain
      both current and previous certs (different effective dates / incomes).
 
@@ -418,66 +421,155 @@ def _validated_type(document_type: str) -> tuple[str, str]:
     return label, fit
 
 
+# A packet is classified in parts of at most this many pages with text.
+# The reply names every page and every group, so it grows with the packet:
+# on J-BEAC-12838 (427 pages: four versions of one move-in packet plus two
+# screenshots) a single call overran 8000 output tokens, then 16000, on
+# both attempts, and the case failed. Stored cases run up to 260 pages and
+# about 0.65 groups a page, which this size answers in well under the
+# budget below; a packet within it is one call, exactly as before.
+CLASSIFY_PART_PAGES = 120
+# Output budget per call: about 60 tokens a group at up to one group a
+# page, with room for titles and notes. The service streams a request
+# above 20000 and doubles the budget once on truncation.
+_OUT_TOKENS_PER_PAGE = 150
+_OUT_TOKENS_MIN = 6000
+_OUT_TOKENS_MAX = 16000
+
+_PART_CONTEXT = """\
+This is part {k} of {n} of one packet; the pages before it were classified
+separately. The previous part ended with {prev}, and the last page there
+began: "{tail}". If the first page or pages here continue that same document,
+give them that document_type and add "continues_previous": true to that
+group; otherwise classify them as the start of a new document as usual.
+
+"""
+
+
+def _page_lines(page_results: list[dict]) -> list[tuple[int, str]]:
+    """(page number, prompt line) for every page that has text."""
+    lines: list[tuple[int, str]] = []
+    for pr in page_results:
+        if pr["skip"]:
+            continue
+        flag_names = _flag_names(pr["flags"])
+        flag_str = f" [ocr: {','.join(flag_names)}]" if flag_names else ""
+        lines.append((pr["page"], f"PAGE {pr['page']}{flag_str}: {pr['snippet']}"))
+    return lines
+
+
+def _out_budget(page_count: int) -> int:
+    return max(_OUT_TOKENS_MIN, min(_OUT_TOKENS_MAX, _OUT_TOKENS_PER_PAGE * page_count))
+
+
+def _describe_group(group: dict) -> str:
+    pages = sorted(p for p in (group.get("pages") or []) if isinstance(p, int))
+    span = (f"page {pages[0]}" if len(pages) == 1 else f"pages {pages[0]}-{pages[-1]}") if pages else "no pages"
+    title = (group.get("observed_title") or "").strip()
+    titled = f" titled '{title}'" if title else ""
+    return f"a '{group.get('document_type') or 'Unknown'}' group{titled} ({span})"
+
+
+def _classify_part(lines: list[str], context: str, settings: Settings, label: str) -> list[dict]:
+    user_prompt = (
+        context
+        + f"Classify and group these {len(lines)} pages from a HUD/affordable "
+        f"housing PDF.\n\n"
+        + "\n".join(lines)
+    )
+    out_budget = _out_budget(len(lines))
+    logger.info(
+        "LLM classify+group%s: sending %d page snippets (model=%s, max_tokens=%d)",
+        label, len(lines), settings.llm_classify_model, out_budget,
+    )
+    result = call_llm_json(
+        GROUP_PROMPT, user_prompt, settings,
+        max_tokens=out_budget,
+        model=settings.llm_classify_model,
+        # max_tokens covers thinking AND output. On a model that thinks
+        # by default this budget is a JSON allowance, not a reasoning
+        # one: moving classification to Sonnet 5 — where omitting the
+        # parameter runs adaptive thinking, unlike the 4.6 family —
+        # produced a response that spent all 4800 tokens thinking and
+        # emitted no text block, failing every case with an
+        # "Expecting value: line 1 column 1" from an empty string.
+        #
+        # Page labelling is the task type Anthropic's own migration
+        # guidance puts in the thinking-disabled column, and the reason
+        # for moving off Haiku was the model's judgement on ambiguous
+        # pages rather than its capacity to deliberate about them.
+        thinking={"type": "disabled"},
+    )
+    groups = result.get("groups", []) or []
+    return [g for g in groups if isinstance(g, dict)]
+
+
+def _join_parts(groups: list[dict], part: list[dict]) -> int:
+    """Append one part's groups to the running list. When the part's first
+    group says it continues the document the previous part ended with, and
+    names the same type, its pages join that group. Returns 1 when joined."""
+    joined = 0
+    if groups and part:
+        first = part[0]
+        last = groups[-1]
+        if first.get("continues_previous") and first.get("document_type") == last.get("document_type"):
+            last["pages"] = sorted({*(last.get("pages") or []), *(first.get("pages") or [])})
+            if not last.get("person_name") and first.get("person_name"):
+                last["person_name"] = first["person_name"]
+            part = part[1:]
+            joined = 1
+    for g in part:
+        g.pop("continues_previous", None)
+        groups.append(g)
+    return joined
+
+
 def _llm_classify_and_group(
     page_results: list[dict],
     settings: Settings,
 ) -> list[dict] | None:
     """Send snippets to LLM for classification + grouping.
 
-    Returns list of group dicts, or None if LLM call fails.
-    """
-    lines = []
-    for pr in page_results:
-        if pr["skip"]:
-            continue
-        flag_names = _flag_names(pr["flags"])
-        flag_str = f" [ocr: {','.join(flag_names)}]" if flag_names else ""
-        lines.append(f"PAGE {pr['page']}{flag_str}: {pr['snippet']}")
+    A packet of up to CLASSIFY_PART_PAGES pages with text is one call. A
+    larger one is classified in parts of that size, in page order; each
+    part after the first is told how the previous part ended, so a document
+    cut by the part boundary is joined back into one group.
 
-    if not lines:
+    Returns list of group dicts; raises ClassificationUnavailableError when
+    a call fails.
+    """
+    page_lines = _page_lines(page_results)
+    if not page_lines:
         return []
 
-    user_prompt = (
-        f"Classify and group these {len(lines)} pages from a HUD/affordable "
-        f"housing PDF.\n\n"
-        + "\n".join(lines)
-    )
-
-    # Output budget: classification output is small — each group is ~50-80
-    # tokens of JSON, and even a 100-page file with 20 groups produces only
-    # ~1500 output tokens. The per-page factor carries headroom for Sonnet
-    # 5's tokenizer, which produces roughly 30% more tokens for the same
-    # text than earlier families. Cap at 8000 to stay under the Anthropic
-    # SDK's non-streaming timeout guardrail (which fires around
-    # max_tokens > 8192 because it assumes 100 tok/s worst-case and refuses
-    # requests estimated to take longer than 10 minutes).
-    out_budget = max(6000, min(8000, 200 * len(lines)))
-
-    logger.info(
-        "LLM classify+group: sending %d page snippets (model=%s, max_tokens=%d)",
-        len(lines), settings.llm_classify_model, out_budget,
-    )
+    parts = [page_lines[i:i + CLASSIFY_PART_PAGES] for i in range(0, len(page_lines), CLASSIFY_PART_PAGES)]
+    if len(parts) > 1:
+        logger.info(
+            "LLM classify+group: %d pages with text, classified in %d parts of up to %d",
+            len(page_lines), len(parts), CLASSIFY_PART_PAGES,
+        )
+    snippet_by_page = {pr["page"]: pr["snippet"] for pr in page_results}
 
     try:
-        result = call_llm_json(
-            GROUP_PROMPT, user_prompt, settings,
-            max_tokens=out_budget,
-            model=settings.llm_classify_model,
-            # max_tokens covers thinking AND output. On a model that thinks
-            # by default this budget is a JSON allowance, not a reasoning
-            # one: moving classification to Sonnet 5 — where omitting the
-            # parameter runs adaptive thinking, unlike the 4.6 family —
-            # produced a response that spent all 4800 tokens thinking and
-            # emitted no text block, failing every case with an
-            # "Expecting value: line 1 column 1" from an empty string.
-            #
-            # Page labelling is the task type Anthropic's own migration
-            # guidance puts in the thinking-disabled column, and the reason
-            # for moving off Haiku was the model's judgement on ambiguous
-            # pages rather than its capacity to deliberate about them.
-            thinking={"type": "disabled"},
-        )
-        return result.get("groups", [])
+        groups: list[dict] = []
+        joined = 0
+        for k, part in enumerate(parts, 1):
+            context = ""
+            if k > 1 and groups:
+                prev = groups[-1]
+                prev_pages = [p for p in (prev.get("pages") or []) if isinstance(p, int)]
+                tail_page = max(prev_pages) if prev_pages else parts[k - 2][-1][0]
+                tail = " ".join(str(snippet_by_page.get(tail_page, "")).split())[:160]
+                context = _PART_CONTEXT.format(k=k, n=len(parts), prev=_describe_group(prev), tail=tail)
+            label = f" (part {k}/{len(parts)})" if len(parts) > 1 else ""
+            part_groups = _classify_part([line for _, line in part], context, settings, label)
+            joined += _join_parts(groups, part_groups)
+        if len(parts) > 1:
+            logger.info(
+                "LLM classify+group: %d parts gave %d groups; %d document(s) joined across a part boundary",
+                len(parts), len(groups), joined,
+            )
+        return groups
     except Exception as exc:
         logger.exception("LLM classify+group call failed")
         # Do NOT fall back to Unknown singletons: with zero classified

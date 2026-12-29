@@ -391,7 +391,10 @@ watermarked and low-quality ones, goes forward with its OCR flags.
 One model call then reads a short snippet of every live page and assigns
 each a canonical document type from the engine's taxonomy and a category
 (`include`, `compliance` or `ignore`), grouping the pages of multi-page
-forms in the same call. There are no keyword rules in this step. The
+forms in the same call. A packet of more than 120 pages with text is
+classified in parts of that size, in page order; each part is told how
+the previous one ended, and a document cut by the boundary is joined back
+into one group. There are no keyword rules in this step. The
 taxonomy names 89 document types in eight families. Three certification
 forms (LIHTC TIC, HUD 50059, RD 3560-8; a second, older copy of one is
 marked `(Previous)` rather than being its own type). Fourteen income
