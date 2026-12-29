@@ -16,6 +16,7 @@ import shutil
 from datetime import datetime
 
 from app.core.dependencies import get_settings
+from app.core.exceptions import ProcessingError
 from app.services.audit.job_store import get_job_store
 from app.services.cartograph.adapter import build_payload, cert_type_from_cartograph
 from app.services.cartograph.client import (
@@ -283,7 +284,15 @@ def _audit_case(
             ),
         )
     except Exception as exc:
-        logger.exception("Extraction failed for case_ref=%s", case_ref)
+        # A failure the engine understands (a page the model could not
+        # read, a reply truncated twice, classification unavailable) is a
+        # recorded outcome: one line with its reason. A traceback in the
+        # log is reserved for an exception nothing expected, which is a
+        # bug to chase, not an outcome to record.
+        if isinstance(exc, ProcessingError):
+            logger.error("Extraction failed for case_ref=%s: %s", case_ref, exc)
+        else:
+            logger.exception("Extraction failed for case_ref=%s", case_ref)
         store.mark_extraction_failed(job, str(exc))
         post_failure(case_ref, str(exc), settings, error_code="extraction_failed", environment=environment)
         return

@@ -729,3 +729,54 @@ def test_a_case_notified_again_with_a_changed_request_is_audited_against_the_new
     assert len(requeued) == 1 and [x["finding_id"] for x in requeued[0]["checklist_rows"]] == [10, 11]
     assert requeued[0]["documents"][0]["url"].endswith("sig=b")
     assert store.get("J-1")["state"] == "queued" and not store.take_rerun("J-1")
+
+
+def test_a_failure_the_engine_understands_is_one_log_line_and_a_surprise_keeps_its_traceback(monkeypatch, tmp_path, caplog):
+    """On J-BEAC-12838 a reply truncated twice printed the same traceback
+    twice, once from the classifier and once from the job layer, for an
+    outcome the engine records and reports as a matter of course. An
+    understood failure is one line with its reason; an exception nothing
+    expected keeps its traceback, since that one is a bug."""
+    import logging
+    from app.core.exceptions import ClassificationUnavailableError
+    from app.services.cartograph import tasks
+    from app.services.audit.job_store import JobStore
+    from app.services import two_pass_classifier as tpc
+    from app.services.llm_service import LLMResponseTruncated
+
+    # The classifier re-raises a typed failure without a traceback.
+    monkeypatch.setattr(tpc, "call_llm_json", lambda *a, **k: (_ for _ in ()).throw(LLMResponseTruncated("LLM: response truncated at max_tokens=16000")))
+    pages = [{"page": 1, "snippet": "s", "text": "t", "skip": False, "flags": []}]
+    with caplog.at_level(logging.ERROR, logger="app.services.two_pass_classifier"):
+        try:
+            tpc._llm_classify_and_group(pages, tasks.get_settings())
+        except ClassificationUnavailableError as exc:
+            assert "truncated at max_tokens=16000" in str(exc)
+        else:
+            raise AssertionError("expected ClassificationUnavailableError")
+    [rec] = [r for r in caplog.records if r.name == "app.services.two_pass_classifier"]
+    assert rec.exc_info is None and "truncated at max_tokens=16000" in rec.getMessage()
+    caplog.clear()
+
+    # The job layer records an understood failure in one line, a surprise with its traceback.
+    store = JobStore(tmp_path / "jobs.db")
+    monkeypatch.setattr(tasks, "get_job_store", lambda _p: store)
+    monkeypatch.setattr(tasks, "post_failure", lambda *a, **k: None)
+    monkeypatch.setattr(tasks, "fetch_packet", lambda *a, **k: (b"%PDF", [], None))
+    monkeypatch.setattr(tasks, "run_with_retry", lambda fn, **k: fn())
+
+    def run(exc):
+        store.upsert_pending("J-L", "J-L", "annual", "LIHTC", None, source="cartograph")
+        monkeypatch.setattr(tasks, "process_pdf_full", lambda *a, **k: (_ for _ in ()).throw(exc))
+        with caplog.at_level(logging.ERROR, logger="app.services.cartograph.tasks"):
+            tasks.audit_case(case_ref="J-L", documents=[{"url": "https://example.invalid/x"}])
+        recs = [r for r in caplog.records if r.name == "app.services.cartograph.tasks" and "Extraction failed" in r.getMessage()]
+        caplog.clear()
+        return recs
+
+    [understood] = run(ClassificationUnavailableError("Classification LLM call failed — LLMResponseTruncated: LLM: response truncated at max_tokens=16000"))
+    assert understood.exc_info is None and "truncated at max_tokens=16000" in understood.getMessage()
+    assert store.get("J-L")["state"] == "extraction_failed"
+
+    [surprise] = run(RuntimeError("source or target not a PDF"))
+    assert surprise.exc_info is not None

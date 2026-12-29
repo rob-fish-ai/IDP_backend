@@ -20,7 +20,7 @@ import logging
 import re
 
 from app.core.config import Settings
-from app.core.exceptions import ClassificationUnavailableError
+from app.core.exceptions import ClassificationUnavailableError, ProcessingError
 from app.schemas.extraction import ClassificationResult, DocumentGroup, PageClassification
 from app.services.llm_service import call_llm_json
 from app.services.doc_taxonomy import (
@@ -571,7 +571,15 @@ def _llm_classify_and_group(
             )
         return groups
     except Exception as exc:
-        logger.exception("LLM classify+group call failed")
+        # A typed model failure (truncated twice, not JSON twice, the API
+        # down past its retries) has already been logged with its reason
+        # where it happened, and the job layer records it once more; a
+        # traceback here would print the same thing three times. Only an
+        # exception nothing expected keeps its traceback.
+        if isinstance(exc, ProcessingError):
+            logger.error("LLM classify+group call failed — %s", exc)
+        else:
+            logger.exception("LLM classify+group call failed")
         # Do NOT fall back to Unknown singletons: with zero classified
         # pages the pipeline produces a confident-looking garbage audit
         # and marks the case complete in Salesforce. Surface the failure

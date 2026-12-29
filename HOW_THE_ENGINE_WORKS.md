@@ -981,7 +981,10 @@ exits non-zero when any check fails.
 **Logs.** `engine.log` in the repository root holds uvicorn output and the
 supervisor's notes. Each case logs its state transitions, OCR tiers used,
 extraction retries, warnings, the directory consultation, delivery and
-import result.
+import result. A failure the engine understands (a document that could
+not be fetched, a page the model could not read, a reply truncated twice)
+is one `ERROR` line with its reason; a traceback in the log means an
+exception nothing expected, which is a bug to report.
 
 **Job store.** SQLite in write-ahead-logging mode, so ad-hoc reads never
 block the workers. A case is diagnosed from its row (`findings_text`,
